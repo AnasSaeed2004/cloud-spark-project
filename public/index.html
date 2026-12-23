@@ -38,8 +38,15 @@
           <h2>تشغيل التحليل</h2>
         </div>
         <div class="run-row">
+          <select id="task" class="select">
+            <option value="basic">تحليل أساسي (5 مقاييس + تنظيف)</option>
+            <option value="kmeans">تجميع العملاء (K-Means)</option>
+            <option value="classify">تصنيف (توقع عودة العميل)</option>
+            <option value="timeseries">سلسلة زمنية (إيراد شهري)</option>
+            <option value="fpgrowth">قواعد الارتباط (FP-Growth)</option>
+          </select>
           <button id="btnRun" class="btn btn-primary" disabled>
-            شغّل التحليل على الملف المرفوع
+            شغّل على الملف المرفوع
           </button>
           <span id="status"></span>
         </div>

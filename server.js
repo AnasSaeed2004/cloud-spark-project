@@ -29,6 +29,18 @@ const ddb = DynamoDBDocumentClient.from(
 );
 const TABLE = "spark-jobs-history";
 
+// المهام المتاحة: اسم الـ Job في Glue + مجلدات النتائج لكل مهمة
+const TASKS = {
+  basic: {
+    job: "analyze-job",
+    parts: ["measures", "missing_by_column", "numeric_stats"],
+  },
+  kmeans: { job: "ml-task-job", parts: ["silhouette", "profiles"] },
+  classify: { job: "ml-task-job", parts: ["metrics", "importance"] },
+  timeseries: { job: "ml-task-job", parts: ["monthly"] },
+  fpgrowth: { job: "ml-task-job", parts: ["rules", "itemsets"] },
+};
+
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 200 * 1024 * 1024 },
@@ -102,27 +114,31 @@ app.post("/api/upload", upload.single("file"), async (req, res) => {
 // تشغيل Job جديد على ملف مرفوع
 app.post("/api/jobs", async (req, res) => {
   try {
-    const { s3Key, delimiter = ",", fileName = "" } = req.body;
+    const { s3Key, delimiter = ",", fileName = "", task = "basic" } = req.body;
     if (!s3Key || !s3Key.startsWith("uploads/"))
       return res.status(400).json({ ok: false, error: "bad s3Key" });
     if (![",", ";", "\t", "|"].includes(delimiter))
       return res.status(400).json({ ok: false, error: "bad delimiter" });
+    const def = TASKS[task];
+    if (!def) return res.status(400).json({ ok: false, error: "bad task" });
 
     const jobId = crypto.randomUUID();
     const outputPrefix = `output/runs/${jobId}`;
+    const args = {
+      "--input_key": s3Key,
+      "--output_prefix": outputPrefix,
+      "--delimiter": delimiter,
+    };
+    if (def.job === "ml-task-job") args["--task"] = task;
+
     const run = await glue.send(
-      new StartJobRunCommand({
-        JobName: "analyze-job",
-        Arguments: {
-          "--input_key": s3Key,
-          "--output_prefix": outputPrefix,
-          "--delimiter": delimiter,
-        },
-      }),
+      new StartJobRunCommand({ JobName: def.job, Arguments: args }),
     );
     const item = {
       jobId,
       glueRunId: run.JobRunId,
+      jobName: def.job,
+      task,
       fileName,
       s3Key,
       outputPrefix,
@@ -152,7 +168,10 @@ const STATUS_MAP = {
 async function syncJob(item) {
   if (item.status === "COMPLETED" || item.status === "FAILED") return item;
   const r = await glue.send(
-    new GetJobRunCommand({ JobName: "analyze-job", RunId: item.glueRunId }),
+    new GetJobRunCommand({
+      JobName: item.jobName || "analyze-job", // السجلات القديمة بدون jobName
+      RunId: item.glueRunId,
+    }),
   );
   const jr = r.JobRun;
   item.status = STATUS_MAP[jr.JobRunState] || "RUNNING";
@@ -210,6 +229,43 @@ app.get("/api/jobs", async (req, res) => {
   }
 });
 
+// قارئ CSV بسيط يدعم الحقول بين علامات اقتباس
+function parseCsv(text) {
+  const rows = [];
+  let row = [];
+  let field = "";
+  let inQ = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (inQ) {
+      if (c === '"' && text[i + 1] === '"') {
+        field += '"';
+        i++;
+      } else if (c === '"') {
+        inQ = false;
+      } else {
+        field += c;
+      }
+    } else if (c === '"') {
+      inQ = true;
+    } else if (c === ",") {
+      row.push(field);
+      field = "";
+    } else if (c === "\n" || c === "\r") {
+      if (c === "\r" && text[i + 1] === "\n") i++;
+      row.push(field);
+      field = "";
+      if (row.some((v) => v.length)) rows.push(row);
+      row = [];
+    } else {
+      field += c;
+    }
+  }
+  row.push(field);
+  if (row.some((v) => v.length)) rows.push(row);
+  return rows;
+}
+
 // قراءة أول ملف CSV داخل مجلد نتائج Spark وتحويله لجدول
 async function readCsvFolder(prefix) {
   const list = await s3.send(
@@ -223,15 +279,15 @@ async function readCsvFolder(prefix) {
     new GetObjectCommand({ Bucket: process.env.S3_BUCKET, Key: key }),
   );
   const text = await obj.Body.transformToString();
-  const lines = text.split(/\r?\n/).filter((l) => l.length);
-  const headers = lines[0].split(",");
-  return lines.slice(1).map((l) => {
-    const v = l.split(",");
-    return Object.fromEntries(headers.map((h, i) => [h, v[i]]));
-  });
+  const rows = parseCsv(text);
+  if (rows.length === 0) return [];
+  const headers = rows[0];
+  return rows
+    .slice(1)
+    .map((v) => Object.fromEntries(headers.map((h, i) => [h, v[i]])));
 }
 
-// نتائج Job مكتمل
+// نتائج Job مكتمل (عامة لكل المهام)
 app.get("/api/jobs/:id/results", async (req, res) => {
   try {
     const got = await ddb.send(
@@ -242,13 +298,22 @@ app.get("/api/jobs/:id/results", async (req, res) => {
     if (item.status !== "COMPLETED")
       return res.status(409).json({ ok: false, error: "not completed" });
 
+    const task = item.task || "basic";
+    const def = TASKS[task];
     const base = item.outputPrefix;
-    const [measures, missing, numericStats] = await Promise.all([
-      readCsvFolder(`${base}/measures/`),
-      readCsvFolder(`${base}/missing_by_column/`),
-      readCsvFolder(`${base}/numeric_stats/`),
-    ]);
-    res.json({ ok: true, measures, missing, numericStats });
+    const entries = await Promise.all(
+      def.parts.map(async (p) => [p, await readCsvFolder(`${base}/${p}/`)]),
+    );
+    const tables = Object.fromEntries(entries);
+
+    const out = { ok: true, task, parts: def.parts, tables };
+    // للتوافق مع الواجهة الحالية (المهمة الأساسية)
+    if (task === "basic") {
+      out.measures = tables.measures;
+      out.missing = tables.missing_by_column;
+      out.numericStats = tables.numeric_stats;
+    }
+    res.json(out);
   } catch (e) {
     res.status(500).json({ ok: false, error: e.name });
   }
@@ -258,14 +323,16 @@ app.get("/api/jobs/:id/results", async (req, res) => {
 app.get("/api/jobs/:id/download/:part", async (req, res) => {
   try {
     const part = req.params.part;
-    if (!["measures", "missing_by_column", "numeric_stats"].includes(part))
-      return res.status(400).json({ ok: false, error: "bad part" });
     const got = await ddb.send(
       new GetCommand({ TableName: TABLE, Key: { jobId: req.params.id } }),
     );
     const item = got.Item;
     if (!item || item.status !== "COMPLETED")
       return res.status(404).json({ ok: false, error: "not available" });
+
+    const def = TASKS[item.task || "basic"];
+    if (!def.parts.includes(part))
+      return res.status(400).json({ ok: false, error: "bad part" });
 
     const list = await s3.send(
       new ListObjectsV2Command({

@@ -8,6 +8,27 @@ const esc = (s) =>
       ],
   );
 
+// أسماء المهام وأجزاء النتائج بالعربي
+const TASK_LABELS = {
+  basic: "تحليل أساسي",
+  kmeans: "K-Means",
+  classify: "تصنيف",
+  timeseries: "سلسلة زمنية",
+  fpgrowth: "FP-Growth",
+};
+const PART_LABELS = {
+  measures: "المقاييس",
+  missing_by_column: "القيم المفقودة لكل عمود",
+  numeric_stats: "إحصاءات الأعمدة الرقمية",
+  silhouette: "جودة التجميع (Silhouette) لكل k",
+  profiles: "ملامح المجموعات",
+  metrics: "مقاييس النماذج",
+  importance: "أهمية الميزات",
+  monthly: "الإيراد الشهري",
+  rules: "قواعد الارتباط (أعلى 30 حسب lift)",
+  itemsets: "المجموعات المتكررة (أعلى 30)",
+};
+
 // تقصير الأرقام الطويلة: 8.0 -> 8 ، 10.337667 -> 10.3377
 function fmt(v) {
   const s = String(v ?? "");
@@ -44,6 +65,14 @@ const fmtSize = (n) =>
     : n < 1048576
       ? (n / 1024).toFixed(1) + " KB"
       : (n / 1048576).toFixed(1) + " MB";
+
+// رسالة خطأ مفهومة
+function friendlyError(msg) {
+  const m = String(msg || "");
+  if (m.includes("SCHEMA_MISMATCH"))
+    return "الملف لا يناسب هذه المهمة: أعمدته لا تطابق بيانات Online Retail (Invoice, StockCode, Description, Quantity, InvoiceDate, Price, Customer ID, Country). جرّب «تحليل أساسي» أو ارفع الملف المناسب.";
+  return m;
+}
 
 let current = null; // الملف المرفوع حالياً
 let pollTimer = null;
@@ -116,7 +145,7 @@ $("btnRun").onclick = async () => {
       await fetch("/api/jobs", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(current),
+        body: JSON.stringify({ ...current, task: $("task").value }),
       })
     ).json();
     if (!r.ok) {
@@ -153,7 +182,7 @@ function poll(jobId) {
         loadHistory();
       } else if (r.job.status === "FAILED") {
         $("runMsg").innerHTML =
-          `<span class="err">فشلت المهمة: ${esc(r.job.errorMessage || "")}</span>`;
+          `<span class="err">فشلت المهمة: ${esc(friendlyError(r.job.errorMessage))}</span>`;
         $("btnRun").disabled = false;
         loadHistory();
       } else {
@@ -165,7 +194,7 @@ function poll(jobId) {
   }, 5000);
 }
 
-// ---- نتائج ----
+// ---- نتائج (عامة لكل المهام) ----
 async function showResults(jobId) {
   $("results").innerHTML = "<p class='muted'>جاري تحميل النتائج...</p>";
   const r = await (await fetch(`/api/jobs/${jobId}/results`)).json();
@@ -173,18 +202,16 @@ async function showResults(jobId) {
     $("results").innerHTML = `<span class="err">${esc(r.error)}</span>`;
     return;
   }
-  $("results").innerHTML =
-    `<div class="dl-row"><span class="muted">تنزيل (CSV):</span>
-       <button class="btn btn-light btn-small dl" data-id="${esc(jobId)}" data-part="measures">المقاييس</button>
-       <button class="btn btn-light btn-small dl" data-id="${esc(jobId)}" data-part="missing_by_column">المفقودة</button>
-       <button class="btn btn-light btn-small dl" data-id="${esc(jobId)}" data-part="numeric_stats">الإحصاءات</button>
-     </div>` +
-    "<h3>المقاييس</h3>" +
-    table(r.measures) +
-    "<h3>القيم المفقودة لكل عمود</h3>" +
-    table(r.missing) +
-    "<h3>إحصاءات الأعمدة الرقمية</h3>" +
-    table(r.numericStats);
+  let html = `<p class="muted">المهمة: <b>${esc(TASK_LABELS[r.task] || r.task)}</b></p>`;
+  html += `<div class="dl-row"><span class="muted">تنزيل (CSV):</span>`;
+  for (const p of r.parts) {
+    html += `<button class="btn btn-light btn-small dl" data-id="${esc(jobId)}" data-part="${esc(p)}">${esc(PART_LABELS[p] || p)}</button>`;
+  }
+  html += `</div>`;
+  for (const p of r.parts) {
+    html += `<h3>${esc(PART_LABELS[p] || p)}</h3>` + table(r.tables[p]);
+  }
+  $("results").innerHTML = html;
   document.querySelectorAll(".dl").forEach(
     (b) =>
       (b.onclick = async () => {
@@ -210,11 +237,12 @@ async function loadHistory() {
       return;
     }
     $("history").innerHTML =
-      "<div class='table-wrap'><table><thead><tr><th>الملف</th><th>الحالة</th><th>وقت البدء</th><th>المدة (ث)</th><th></th></tr></thead><tbody>" +
+      "<div class='table-wrap'><table><thead><tr><th>الملف</th><th>المهمة</th><th>الحالة</th><th>وقت البدء</th><th>المدة (ث)</th><th></th></tr></thead><tbody>" +
       r.jobs
         .map(
           (j) => `<tr>
         <td class="ltr">${esc(j.fileName)}</td>
+        <td>${esc(TASK_LABELS[j.task || "basic"] || j.task)}</td>
         <td>${badge(j.status)}</td>
         <td class="ltr">${esc((j.submittedAt || "").replace("T", " ").slice(0, 19))}</td>
         <td>${esc(j.executionSeconds ?? "")}</td>
