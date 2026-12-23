@@ -1,0 +1,296 @@
+require("dotenv").config();
+const express = require("express");
+const {
+  S3Client,
+  ListObjectsV2Command,
+  GetObjectCommand,
+  PutObjectCommand,
+} = require("@aws-sdk/client-s3");
+const {
+  GlueClient,
+  StartJobRunCommand,
+  GetJobRunCommand,
+} = require("@aws-sdk/client-glue");
+const { DynamoDBClient } = require("@aws-sdk/client-dynamodb");
+const {
+  DynamoDBDocumentClient,
+  PutCommand,
+  GetCommand,
+  UpdateCommand,
+  ScanCommand,
+} = require("@aws-sdk/lib-dynamodb");
+const crypto = require("crypto");
+const { getSignedUrl } = require("@aws-sdk/s3-request-presigner");
+const multer = require("multer");
+
+const glue = new GlueClient({ region: process.env.AWS_REGION });
+const ddb = DynamoDBDocumentClient.from(
+  new DynamoDBClient({ region: process.env.AWS_REGION }),
+);
+const TABLE = "spark-jobs-history";
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 200 * 1024 * 1024 },
+});
+
+const app = express();
+app.use(express.json());
+app.use(express.static("public"));
+
+const s3 = new S3Client({ region: process.env.AWS_REGION });
+
+// فحص الاتصال بـ S3
+app.get("/api/health", async (req, res) => {
+  try {
+    const out = await s3.send(
+      new ListObjectsV2Command({
+        Bucket: process.env.S3_BUCKET,
+        Prefix: "raw/",
+        MaxKeys: 5,
+      }),
+    );
+    res.json({ ok: true, files: (out.Contents || []).map((o) => o.Key) });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.name });
+  }
+});
+
+// رفع ملف إلى S3 + معلومات عن الملف
+app.post("/api/upload", upload.single("file"), async (req, res) => {
+  try {
+    const f = req.file;
+    if (!f) return res.status(400).json({ ok: false, error: "no file" });
+    const ext = f.originalname.split(".").pop().toLowerCase();
+    if (!["csv", "json", "parquet"].includes(ext)) {
+      return res.status(400).json({ ok: false, error: "unsupported type" });
+    }
+    const safe = f.originalname.replace(/[^A-Za-z0-9._-]/g, "_");
+    const key = `uploads/${Date.now()}_${safe}`;
+    await s3.send(
+      new PutObjectCommand({
+        Bucket: process.env.S3_BUCKET,
+        Key: key,
+        Body: f.buffer,
+      }),
+    );
+
+    const info = {
+      name: f.originalname,
+      type: ext,
+      sizeBytes: f.size,
+      s3Key: key,
+    };
+    if (ext === "csv") {
+      const lines = f.buffer
+        .toString("utf8")
+        .split(/\r?\n/)
+        .filter((l) => l.length);
+      const header = lines[0] || "";
+      const delim = header.includes(";") && !header.includes(",") ? ";" : ",";
+      info.columns = header.split(delim);
+      info.delimiter = delim;
+      info.lines = lines.length - 1;
+      info.preview = lines.slice(1, 6);
+    }
+    res.json({ ok: true, info });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.name });
+  }
+});
+
+// تشغيل Job جديد على ملف مرفوع
+app.post("/api/jobs", async (req, res) => {
+  try {
+    const { s3Key, delimiter = ",", fileName = "" } = req.body;
+    if (!s3Key || !s3Key.startsWith("uploads/"))
+      return res.status(400).json({ ok: false, error: "bad s3Key" });
+    if (![",", ";", "\t", "|"].includes(delimiter))
+      return res.status(400).json({ ok: false, error: "bad delimiter" });
+
+    const jobId = crypto.randomUUID();
+    const outputPrefix = `output/runs/${jobId}`;
+    const run = await glue.send(
+      new StartJobRunCommand({
+        JobName: "analyze-job",
+        Arguments: {
+          "--input_key": s3Key,
+          "--output_prefix": outputPrefix,
+          "--delimiter": delimiter,
+        },
+      }),
+    );
+    const item = {
+      jobId,
+      glueRunId: run.JobRunId,
+      fileName,
+      s3Key,
+      outputPrefix,
+      status: "QUEUED",
+      submittedAt: new Date().toISOString(),
+    };
+    await ddb.send(new PutCommand({ TableName: TABLE, Item: item }));
+    res.json({ ok: true, job: item });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.name });
+  }
+});
+
+const STATUS_MAP = {
+  STARTING: "RUNNING",
+  RUNNING: "RUNNING",
+  STOPPING: "RUNNING",
+  WAITING: "QUEUED",
+  SUCCEEDED: "COMPLETED",
+  FAILED: "FAILED",
+  ERROR: "FAILED",
+  TIMEOUT: "FAILED",
+  STOPPED: "FAILED",
+};
+
+// مزامنة حالة Job من Glue وتحديث السجل (إلا إذا كانت نهائية)
+async function syncJob(item) {
+  if (item.status === "COMPLETED" || item.status === "FAILED") return item;
+  const r = await glue.send(
+    new GetJobRunCommand({ JobName: "analyze-job", RunId: item.glueRunId }),
+  );
+  const jr = r.JobRun;
+  item.status = STATUS_MAP[jr.JobRunState] || "RUNNING";
+  item.glueState = jr.JobRunState;
+  item.executionSeconds = jr.ExecutionTime ?? null;
+  item.errorMessage = jr.ErrorMessage || null;
+  item.completedAt = jr.CompletedOn ? jr.CompletedOn.toISOString() : null;
+  await ddb.send(
+    new UpdateCommand({
+      TableName: TABLE,
+      Key: { jobId: item.jobId },
+      UpdateExpression:
+        "SET #s=:s, glueState=:g, executionSeconds=:e, errorMessage=:m, completedAt=:c",
+      ExpressionAttributeNames: { "#s": "status" },
+      ExpressionAttributeValues: {
+        ":s": item.status,
+        ":g": item.glueState,
+        ":e": item.executionSeconds,
+        ":m": item.errorMessage,
+        ":c": item.completedAt,
+      },
+    }),
+  );
+  return item;
+}
+
+// حالة Job
+app.get("/api/jobs/:id", async (req, res) => {
+  try {
+    const got = await ddb.send(
+      new GetCommand({ TableName: TABLE, Key: { jobId: req.params.id } }),
+    );
+    if (!got.Item)
+      return res.status(404).json({ ok: false, error: "not found" });
+    const item = await syncJob(got.Item);
+    res.json({ ok: true, job: item });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.name });
+  }
+});
+
+// سجل كل التشغيلات (مع مزامنة الحالات غير النهائية)
+app.get("/api/jobs", async (req, res) => {
+  try {
+    const out = await ddb.send(new ScanCommand({ TableName: TABLE }));
+    const items = await Promise.all(
+      (out.Items || []).map((it) => syncJob(it).catch(() => it)),
+    );
+    items.sort((a, b) =>
+      (b.submittedAt || "").localeCompare(a.submittedAt || ""),
+    );
+    res.json({ ok: true, jobs: items });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.name });
+  }
+});
+
+// قراءة أول ملف CSV داخل مجلد نتائج Spark وتحويله لجدول
+async function readCsvFolder(prefix) {
+  const list = await s3.send(
+    new ListObjectsV2Command({ Bucket: process.env.S3_BUCKET, Prefix: prefix }),
+  );
+  const key = (list.Contents || [])
+    .map((o) => o.Key)
+    .find((k) => k.endsWith(".csv"));
+  if (!key) return [];
+  const obj = await s3.send(
+    new GetObjectCommand({ Bucket: process.env.S3_BUCKET, Key: key }),
+  );
+  const text = await obj.Body.transformToString();
+  const lines = text.split(/\r?\n/).filter((l) => l.length);
+  const headers = lines[0].split(",");
+  return lines.slice(1).map((l) => {
+    const v = l.split(",");
+    return Object.fromEntries(headers.map((h, i) => [h, v[i]]));
+  });
+}
+
+// نتائج Job مكتمل
+app.get("/api/jobs/:id/results", async (req, res) => {
+  try {
+    const got = await ddb.send(
+      new GetCommand({ TableName: TABLE, Key: { jobId: req.params.id } }),
+    );
+    const item = got.Item;
+    if (!item) return res.status(404).json({ ok: false, error: "not found" });
+    if (item.status !== "COMPLETED")
+      return res.status(409).json({ ok: false, error: "not completed" });
+
+    const base = item.outputPrefix;
+    const [measures, missing, numericStats] = await Promise.all([
+      readCsvFolder(`${base}/measures/`),
+      readCsvFolder(`${base}/missing_by_column/`),
+      readCsvFolder(`${base}/numeric_stats/`),
+    ]);
+    res.json({ ok: true, measures, missing, numericStats });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.name });
+  }
+});
+
+// رابط تنزيل مؤقت (5 دقائق) لنتيجة محددة
+app.get("/api/jobs/:id/download/:part", async (req, res) => {
+  try {
+    const part = req.params.part;
+    if (!["measures", "missing_by_column", "numeric_stats"].includes(part))
+      return res.status(400).json({ ok: false, error: "bad part" });
+    const got = await ddb.send(
+      new GetCommand({ TableName: TABLE, Key: { jobId: req.params.id } }),
+    );
+    const item = got.Item;
+    if (!item || item.status !== "COMPLETED")
+      return res.status(404).json({ ok: false, error: "not available" });
+
+    const list = await s3.send(
+      new ListObjectsV2Command({
+        Bucket: process.env.S3_BUCKET,
+        Prefix: `${item.outputPrefix}/${part}/`,
+      }),
+    );
+    const key = (list.Contents || [])
+      .map((o) => o.Key)
+      .find((k) => k.endsWith(".csv"));
+    if (!key) return res.status(404).json({ ok: false, error: "no file" });
+
+    const url = await getSignedUrl(
+      s3,
+      new GetObjectCommand({
+        Bucket: process.env.S3_BUCKET,
+        Key: key,
+        ResponseContentDisposition: `attachment; filename="${part}.csv"`,
+      }),
+      { expiresIn: 300 },
+    );
+    res.json({ ok: true, url });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.name });
+  }
+});
+
+app.listen(3000, () => console.log("Server on http://localhost:3000"));
