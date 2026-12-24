@@ -12,7 +12,12 @@ const MAX_UPLOAD_BYTES = 60 * 1024 * 1024;
 const TASKS = {
   basic: {
     job: "analyze-job",
-    parts: ["measures", "missing_by_column", "numeric_stats"],
+    parts: [
+      "measures",
+      "prepared_summary",
+      "missing_by_column",
+      "numeric_stats",
+    ],
   },
   kmeans: { job: "ml-task-job", parts: ["silhouette", "profiles"] },
   classify: { job: "ml-task-job", parts: ["metrics", "importance"] },
@@ -20,4 +25,15 @@ const TASKS = {
   fpgrowth: { job: "ml-task-job", parts: ["rules", "itemsets"] },
 };
 
-module.exports = { REGION, BUCKET, TABLE, PORT, MAX_UPLOAD_BYTES, TASKS };
+// عمليات التحضير المتاحة مع التحليل الأساسي
+const PREP_OPS = ["dedup", "fill"];
+
+module.exports = {
+  REGION,
+  BUCKET,
+  TABLE,
+  PORT,
+  MAX_UPLOAD_BYTES,
+  TASKS,
+  PREP_OPS,
+};

@@ -18,6 +18,7 @@ const TASK_LABELS = {
 };
 const PART_LABELS = {
   measures: "المقاييس",
+  prepared_summary: "ملخص البيانات قبل التحضير وبعده",
   missing_by_column: "القيم المفقودة لكل عمود",
   numeric_stats: "إحصاءات الأعمدة الرقمية",
   silhouette: "جودة التجميع (Silhouette) لكل k",
@@ -27,6 +28,11 @@ const PART_LABELS = {
   monthly: "الإيراد الشهري",
   rules: "قواعد الارتباط (أعلى 30 حسب lift)",
   itemsets: "المجموعات المتكررة (أعلى 30)",
+};
+
+const PREP_LABELS = {
+  dedup: "حذف الأسطر المكررة",
+  fill: "ملء القيم الرقمية الناقصة بالمتوسط",
 };
 
 // تقصير الأرقام الطويلة: 8.0 -> 8 ، 10.337667 -> 10.3377
@@ -65,6 +71,16 @@ const fmtSize = (n) =>
     : n < 1048576
       ? (n / 1024).toFixed(1) + " KB"
       : (n / 1048576).toFixed(1) + " MB";
+
+// وقت محلي مختصر: 2026-12-24 13:17:05
+function fmtTime(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+const shorten = (s, n) => (s.length > n ? s.slice(0, n) + "..." : s);
 
 // رسالة خطأ مفهومة
 function friendlyError(msg) {
@@ -134,6 +150,15 @@ $("btnUpload").onclick = async () => {
   }
 };
 
+// ---- عمليات التحضير (تظهر مع التحليل الأساسي فقط) ----
+const togglePrep = () => ($("prepBox").hidden = $("task").value !== "basic");
+$("task").onchange = togglePrep;
+togglePrep();
+const selectedPrep = () =>
+  [...document.querySelectorAll("input[name=prep]:checked")].map(
+    (c) => c.value,
+  );
+
 // ---- تشغيل ----
 $("btnRun").onclick = async () => {
   if (!current) return;
@@ -145,7 +170,11 @@ $("btnRun").onclick = async () => {
       await fetch("/api/jobs", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...current, task: $("task").value }),
+        body: JSON.stringify({
+          ...current,
+          task: $("task").value,
+          prep: selectedPrep(),
+        }),
       })
     ).json();
     if (!r.ok) {
@@ -203,12 +232,18 @@ async function showResults(jobId) {
     return;
   }
   let html = `<p class="muted">المهمة: <b>${esc(TASK_LABELS[r.task] || r.task)}</b></p>`;
+  if (r.prep)
+    html += `<p class="muted">عمليات التحضير: <b>${esc(r.prep.map((p) => PREP_LABELS[p]).join(" + ") || "بدون")}</b></p>`;
+  // التشغيلات القديمة ليس فيها كل الأجزاء
+  const parts = r.parts.filter(
+    (p) => p !== "prepared_summary" || r.tables[p].length,
+  );
   html += `<div class="dl-row"><span class="muted">تنزيل (CSV):</span>`;
-  for (const p of r.parts) {
+  for (const p of parts) {
     html += `<button class="btn btn-light btn-small dl" data-id="${esc(jobId)}" data-part="${esc(p)}">${esc(PART_LABELS[p] || p)}</button>`;
   }
   html += `</div>`;
-  for (const p of r.parts) {
+  for (const p of parts) {
     html += `<h3>${esc(PART_LABELS[p] || p)}</h3>` + table(r.tables[p]);
   }
   $("results").innerHTML = html;
@@ -237,14 +272,19 @@ async function loadHistory() {
       return;
     }
     $("history").innerHTML =
-      "<div class='table-wrap'><table><thead><tr><th>الملف</th><th>المهمة</th><th>الحالة</th><th>وقت البدء</th><th>المدة (ث)</th><th></th></tr></thead><tbody>" +
+      "<div class='table-wrap'><table><thead><tr><th>الملف</th><th>المهمة</th><th>الحالة</th><th>وقت البدء</th><th>وقت الانتهاء</th><th>المدة (ث)</th><th></th></tr></thead><tbody>" +
       r.jobs
         .map(
           (j) => `<tr>
         <td class="ltr">${esc(j.fileName)}</td>
         <td>${esc(TASK_LABELS[j.task || "basic"] || j.task)}</td>
-        <td>${badge(j.status)}</td>
-        <td class="ltr">${esc((j.submittedAt || "").replace("T", " ").slice(0, 19))}</td>
+        <td>${badge(j.status)}${
+          j.status === "FAILED" && j.errorMessage
+            ? `<div class="job-err" title="${esc(j.errorMessage)}">${esc(shorten(friendlyError(j.errorMessage), 120))}</div>`
+            : ""
+        }</td>
+        <td class="ltr">${esc(fmtTime(j.submittedAt))}</td>
+        <td class="ltr">${esc(fmtTime(j.completedAt))}</td>
         <td>${esc(j.executionSeconds ?? "")}</td>
         <td>${
           j.status === "COMPLETED"

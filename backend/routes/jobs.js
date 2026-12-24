@@ -9,7 +9,7 @@ const {
   ScanCommand,
 } = require("@aws-sdk/lib-dynamodb");
 const { s3, glue, ddb } = require("../aws");
-const { BUCKET, TABLE, TASKS } = require("../config");
+const { BUCKET, TABLE, TASKS, PREP_OPS } = require("../config");
 const { syncJob } = require("../services/jobSync");
 const { readCsvFolder, findCsvKey } = require("../services/results");
 
@@ -18,13 +18,21 @@ const router = express.Router();
 // تشغيل Job جديد على ملف مرفوع
 router.post("/", async (req, res) => {
   try {
-    const { s3Key, delimiter = ",", fileName = "", task = "basic" } = req.body;
+    const {
+      s3Key,
+      delimiter = ",",
+      fileName = "",
+      task = "basic",
+      prep = PREP_OPS,
+    } = req.body;
     if (!s3Key || !s3Key.startsWith("uploads/"))
       return res.status(400).json({ ok: false, error: "bad s3Key" });
     if (![",", ";", "\t", "|"].includes(delimiter))
       return res.status(400).json({ ok: false, error: "bad delimiter" });
     const def = TASKS[task];
     if (!def) return res.status(400).json({ ok: false, error: "bad task" });
+    if (!Array.isArray(prep) || !prep.every((p) => PREP_OPS.includes(p)))
+      return res.status(400).json({ ok: false, error: "bad prep" });
 
     const jobId = crypto.randomUUID();
     const outputPrefix = `output/runs/${jobId}`;
@@ -34,6 +42,7 @@ router.post("/", async (req, res) => {
       "--delimiter": delimiter,
     };
     if (def.job === "ml-task-job") args["--task"] = task;
+    else args["--prep"] = prep.join(",") || "none";
 
     const run = await glue.send(
       new StartJobRunCommand({ JobName: def.job, Arguments: args }),
@@ -46,6 +55,7 @@ router.post("/", async (req, res) => {
       fileName,
       s3Key,
       outputPrefix,
+      ...(task === "basic" && { prep }),
       status: "QUEUED",
       submittedAt: new Date().toISOString(),
     };
@@ -106,7 +116,7 @@ router.get("/:id/results", async (req, res) => {
     );
     const tables = Object.fromEntries(entries);
 
-    const out = { ok: true, task, parts: def.parts, tables };
+    const out = { ok: true, task, parts: def.parts, tables, prep: item.prep };
     // للتوافق مع الواجهة الحالية (المهمة الأساسية)
     if (task === "basic") {
       out.measures = tables.measures;

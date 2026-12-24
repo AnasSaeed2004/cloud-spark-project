@@ -50,6 +50,17 @@
           </button>
           <span id="status"></span>
         </div>
+        <div id="prepBox" class="prep-box">
+          <span class="muted">عمليات تحضير البيانات:</span>
+          <label
+            ><input type="checkbox" name="prep" value="dedup" checked /> حذف
+            الأسطر المكررة</label
+          >
+          <label
+            ><input type="checkbox" name="prep" value="fill" checked /> ملء
+            القيم الرقمية الناقصة بالمتوسط</label
+          >
+        </div>
         <p id="runMsg" class="muted"></p>
       </section>
 

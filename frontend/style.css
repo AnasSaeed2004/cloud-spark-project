@@ -316,3 +316,25 @@ h3 {
   gap: 10px;
   align-items: center;
 }
+
+/* عمليات التحضير */
+.prep-box {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  align-items: center;
+  margin-top: 12px;
+}
+.prep-box[hidden] {
+  display: none;
+}
+.prep-box label {
+  cursor: pointer;
+}
+.job-err {
+  margin-top: 4px;
+  max-width: 260px;
+  font-size: 12px;
+  color: var(--bad);
+  overflow-wrap: anywhere;
+}

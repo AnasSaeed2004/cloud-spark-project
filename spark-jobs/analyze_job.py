@@ -7,6 +7,12 @@ from pyspark.sql.types import NumericType
 
 args = getResolvedOptions(sys.argv, ["input_key", "output_prefix", "delimiter"])
 
+# عمليات التحضير التي اختارها المستخدم: dedup و fill (الافتراضي: الاثنتان)
+prep = "dedup,fill"
+if "--prep" in sys.argv:
+    prep = getResolvedOptions(sys.argv, ["prep"])["prep"]
+prep = prep.split(",")
+
 sc = SparkContext.getOrCreate()
 glueContext = GlueContext(sc)
 spark = glueContext.spark_session
@@ -34,6 +40,13 @@ cols = len(df.columns)
 nulls = df.select([F.sum(F.col(f"`{c}`").isNull().cast("int")).alias(c) for c in df.columns]).first().asDict()
 total_nulls = sum(int(v or 0) for v in nulls.values())
 dups = rows - df.dropDuplicates().count()
+
+
+def count_missing(d):
+    r = d.select([F.sum(F.col(f"`{c}`").isNull().cast("int")).alias(c) for c in d.columns]).first()
+    return sum(int(v or 0) for v in r)
+
+
 num_cols = [f.name for f in df.schema.fields if isinstance(f.dataType, NumericType)]
 
 print("ROWS:", rows)
@@ -63,17 +76,31 @@ if num_cols:
         stats_rows.append((c, fl(a[c + "__min"]), fl(a[c + "__max"]), fl(a[c + "__avg"])))
 stats = spark.createDataFrame(stats_rows, "column string, min double, max double, avg double")
 
-# ---- عمليتا معالجة: حذف المكرر + تعبئة المفقود الرقمي بالمتوسط ----
-cleaned = df.dropDuplicates()
+# ---- عمليات التحضير: حذف المكرر + تعبئة المفقود الرقمي بالمتوسط ----
+cleaned = df.dropDuplicates() if "dedup" in prep else df
 fill = {}
 for f in df.schema.fields:
     if f.name in means and means[f.name] is not None:
         fill[f.name] = round(means[f.name]) if f.dataType.typeName() in ("integer", "long", "short", "byte") else float(means[f.name])
-if fill:
+if "fill" in prep and fill:
     cleaned = cleaned.fillna(fill)
+cleaned = cleaned.cache()
+
+# ملخص البيانات قبل التحضير وبعده
+rows_after = cleaned.count()
+summary = [
+    ("rows", rows, rows_after),
+    ("missing_values", total_nulls, count_missing(cleaned)),
+    ("duplicate_rows", dups, rows_after - cleaned.dropDuplicates().count()),
+]
+print("PREP:", ",".join(prep))
+for name, before, after in summary:
+    print(f"{name}: {before} -> {after}")
+prepared = spark.createDataFrame(summary, "metric string, before long, after long")
 
 measures.coalesce(1).write.mode("overwrite").option("header", "true").csv(out + "/measures")
 missing.coalesce(1).write.mode("overwrite").option("header", "true").csv(out + "/missing_by_column")
 stats.coalesce(1).write.mode("overwrite").option("header", "true").csv(out + "/numeric_stats")
+prepared.coalesce(1).write.mode("overwrite").option("header", "true").csv(out + "/prepared_summary")
 cleaned.write.mode("overwrite").parquet(out + "/cleaned")
 print("DONE")
