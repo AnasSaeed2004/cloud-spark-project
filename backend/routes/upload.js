@@ -1,0 +1,52 @@
+const express = require("express");
+const multer = require("multer");
+const { PutObjectCommand } = require("@aws-sdk/client-s3");
+const { s3 } = require("../aws");
+const { BUCKET, MAX_UPLOAD_BYTES } = require("../config");
+const { getFileInfo } = require("../services/fileInfo");
+
+const router = express.Router();
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_UPLOAD_BYTES },
+});
+
+// رفع ملف إلى S3 + معلومات عن الملف
+router.post("/", upload.single("file"), async (req, res) => {
+  try {
+    const f = req.file;
+    if (!f) return res.status(400).json({ ok: false, error: "no file" });
+    const ext = f.originalname.split(".").pop().toLowerCase();
+    if (!["csv", "json", "parquet"].includes(ext)) {
+      return res.status(400).json({ ok: false, error: "unsupported type" });
+    }
+    const safe = f.originalname.replace(/[^A-Za-z0-9._-]/g, "_");
+    const key = `uploads/${Date.now()}_${safe}`;
+    await s3.send(
+      new PutObjectCommand({
+        Bucket: BUCKET,
+        Key: key,
+        Body: f.buffer,
+      }),
+    );
+
+    let details;
+    try {
+      details = await getFileInfo(ext, f.buffer);
+    } catch (err) {
+      return res.status(400).json({ ok: false, error: err.message });
+    }
+    const info = {
+      name: f.originalname,
+      type: ext,
+      sizeBytes: f.size,
+      s3Key: key,
+      ...details,
+    };
+    res.json({ ok: true, info });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.name });
+  }
+});
+
+module.exports = router;

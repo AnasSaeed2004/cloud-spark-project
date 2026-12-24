@@ -1,0 +1,12 @@
+// الاتصال بخدمات AWS (المفاتيح تُقرأ تلقائياً من متغيرات البيئة)
+const { S3Client } = require("@aws-sdk/client-s3");
+const { GlueClient } = require("@aws-sdk/client-glue");
+const { DynamoDBClient } = require("@aws-sdk/client-dynamodb");
+const { DynamoDBDocumentClient } = require("@aws-sdk/lib-dynamodb");
+const { REGION } = require("./config");
+
+const s3 = new S3Client({ region: REGION });
+const glue = new GlueClient({ region: REGION });
+const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({ region: REGION }));
+
+module.exports = { s3, glue, ddb };
