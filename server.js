@@ -43,10 +43,22 @@ const TASKS = {
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 200 * 1024 * 1024 },
+  limits: { fileSize: 60 * 1024 * 1024 },
 });
 
 const app = express();
+if (!process.env.APP_PASSWORD) {
+  console.error("APP_PASSWORD is missing");
+  process.exit(1);
+}
+app.use((req, res, next) => {
+  const encoded = (req.headers.authorization || "").replace(/^Basic /, "");
+  const [user, ...rest] = Buffer.from(encoded, "base64").toString().split(":");
+  if (user === "admin" && rest.join(":") === process.env.APP_PASSWORD)
+    return next();
+  res.set("WWW-Authenticate", 'Basic realm="Spark App"');
+  res.status(401).send("Login required");
+});
 app.use(express.json());
 app.use(express.static("public"));
 
@@ -104,6 +116,51 @@ app.post("/api/upload", upload.single("file"), async (req, res) => {
       info.delimiter = delim;
       info.lines = lines.length - 1;
       info.preview = lines.slice(1, 6);
+    }
+    if (ext === "json") {
+      const text = f.buffer.toString("utf8").trim();
+      let records;
+      try {
+        records = text.startsWith("[")
+          ? JSON.parse(text)
+          : text
+              .split(/\r?\n/)
+              .filter((l) => l.trim())
+              .map((l) => JSON.parse(l));
+      } catch (err) {
+        return res.status(400).json({ ok: false, error: "invalid json" });
+      }
+      const cols = new Set();
+      records
+        .slice(0, 100)
+        .forEach((r) => Object.keys(r).forEach((k) => cols.add(k)));
+      info.columns = [...cols];
+      info.lines = records.length;
+      info.preview = records.slice(0, 5).map((r) => JSON.stringify(r));
+    }
+    if (ext === "parquet") {
+      try {
+        const { parquetMetadata, parquetReadObjects } = require("hyparquet");
+        const ab = f.buffer.buffer.slice(
+          f.buffer.byteOffset,
+          f.buffer.byteOffset + f.buffer.byteLength,
+        );
+        const md = parquetMetadata(ab);
+        info.columns = md.schema
+          .filter((s) => !s.num_children && !s.name.startsWith("__"))
+          .map((s) => s.name);
+        info.lines = Number(md.num_rows);
+        const rows = await parquetReadObjects({
+          file: ab,
+          rowStart: 0,
+          rowEnd: 5,
+        });
+        info.preview = rows.map((r) =>
+          JSON.stringify(r, (k, v) => (typeof v === "bigint" ? Number(v) : v)),
+        );
+      } catch (err) {
+        info.note = "تعذّر قراءة معلومات Parquet";
+      }
     }
     res.json({ ok: true, info });
   } catch (e) {
@@ -360,4 +417,5 @@ app.get("/api/jobs/:id/download/:part", async (req, res) => {
   }
 });
 
-app.listen(3000, () => console.log("Server on http://localhost:3000"));
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => console.log("Server on port " + PORT));
