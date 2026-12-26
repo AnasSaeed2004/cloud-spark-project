@@ -4,10 +4,8 @@ const path = require("path");
 const express = require("express");
 const { ListObjectsV2Command } = require("@aws-sdk/client-s3");
 const { s3 } = require("./aws");
-const requireLogin = require("./auth");
 
 const app = express();
-app.use(requireLogin); // يجب أن يبقى قبل عرض الواجهة والمسارات
 app.use(express.json());
 app.use(express.static(path.join(__dirname, "..", "frontend")));
 
