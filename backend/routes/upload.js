@@ -49,4 +49,15 @@ router.post("/", upload.single("file"), async (req, res) => {
   }
 });
 
+// أخطاء الرفع، مثل ملف أكبر من الحد المسموح
+router.use((err, req, res, next) => {
+  if (err.code === "LIMIT_FILE_SIZE") {
+    const mb = MAX_UPLOAD_BYTES / (1024 * 1024);
+    return res
+      .status(413)
+      .json({ ok: false, error: `الملف أكبر من ${mb} MB` });
+  }
+  res.status(400).json({ ok: false, error: "تعذّر استلام الملف" });
+});
+
 module.exports = router;

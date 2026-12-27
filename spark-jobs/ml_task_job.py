@@ -31,7 +31,16 @@ def save(df, name):
     df.coalesce(1).write.mode("overwrite").option("header", "true").csv(f"{out}/{name}")
 
 # ---------- قراءة وتنظيف (نفس خطوات clean-job) ----------
-raw = spark.read.option("header", "true").option("sep", args["delimiter"]).csv(src)
+ext = args["input_key"].lower().rsplit(".", 1)[-1]
+if ext == "json":
+    # يدعم الشكلين: مصفوفة JSON أو سجل في كل سطر
+    first = spark.read.text(src).filter(F.trim("value") != "").first()
+    is_array = first is not None and first[0].lstrip("\ufeff ").startswith("[")
+    raw = spark.read.option("multiLine", str(is_array).lower()).json(src)
+elif ext == "parquet":
+    raw = spark.read.parquet(src)
+else:
+    raw = spark.read.option("header", "true").option("sep", args["delimiter"]).csv(src)
 raw = raw.toDF(*[c.replace("\ufeff", "").strip() for c in raw.columns])
 required = ["Invoice", "StockCode", "Description", "Quantity", "InvoiceDate", "Price", "Customer ID", "Country"]
 missing_cols = [c for c in required if c not in raw.columns]

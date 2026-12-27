@@ -90,6 +90,7 @@ function friendlyError(msg) {
   return m;
 }
 
+const MAX_UPLOAD_MB = 60; // نفس الحد الموجود في السيرفر
 let current = null; // الملف المرفوع حالياً
 let pollTimer = null;
 
@@ -107,6 +108,11 @@ $("btnUpload").onclick = async () => {
   const f = $("file").files[0];
   if (!f) {
     $("info").innerHTML = "<p class='err'>اختر ملفاً أولاً.</p>";
+    return;
+  }
+  if (f.size > MAX_UPLOAD_MB * 1024 * 1024) {
+    $("info").innerHTML =
+      `<p class="err">الملف أكبر من ${MAX_UPLOAD_MB} MB. اختر ملفاً أصغر.</p>`;
     return;
   }
   $("btnUpload").disabled = true;
