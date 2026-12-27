@@ -1,3 +1,4 @@
+/* Colors and sizes used in the whole page */
 :root {
   --bg: #f4f6fa;
   --card: #ffffff;
@@ -32,7 +33,7 @@ body {
   padding: 0 16px;
 }
 
-/* الشريط العلوي */
+/* Top bar */
 .topbar {
   background: var(--header);
   color: #fff;
@@ -49,7 +50,7 @@ body {
   font-size: 14px;
 }
 
-/* البطاقات */
+/* Cards */
 .card {
   background: var(--card);
   border: 1px solid var(--border);
@@ -84,7 +85,7 @@ body {
   font-size: 14px;
 }
 
-/* الأزرار */
+/* Buttons */
 .btn {
   border: 0;
   border-radius: 8px;
@@ -119,7 +120,7 @@ body {
   cursor: not-allowed;
 }
 
-/* اختيار الملف */
+/* File selection */
 .upload-row,
 .run-row {
   display: flex;
@@ -151,7 +152,7 @@ body {
   border-color: var(--primary);
 }
 
-/* معلومات الملف */
+/* File information */
 .kv-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
@@ -182,6 +183,7 @@ body {
   font-size: 14px;
 }
 
+/* Preview of the file */
 pre {
   direction: ltr;
   text-align: left;
@@ -194,7 +196,7 @@ pre {
   font-size: 13px;
 }
 
-/* الجداول */
+/* Tables */
 .table-wrap {
   overflow-x: auto;
   margin: 8px 0 16px;
@@ -241,7 +243,7 @@ h3 {
   color: var(--header);
 }
 
-/* الحالة */
+/* Job status colors */
 .badge {
   display: inline-flex;
   align-items: center;
@@ -265,6 +267,7 @@ h3 {
   background: var(--bad);
 }
 
+/* Loading circle */
 .spinner {
   width: 12px;
   height: 12px;
@@ -294,6 +297,7 @@ h3 {
   margin-bottom: 8px;
 }
 
+/* Small screens */
 @media (max-width: 600px) {
   .topbar h1 {
     font-size: 19px;
@@ -303,6 +307,7 @@ h3 {
   }
 }
 
+/* Task list */
 .select {
   padding: 10px 12px;
   border: 1px solid #cbd5e1;
@@ -317,7 +322,7 @@ h3 {
   align-items: center;
 }
 
-/* عمليات التحضير */
+/* Preparation options */
 .prep-box {
   display: flex;
   flex-wrap: wrap;
@@ -331,6 +336,7 @@ h3 {
 .prep-box label {
   cursor: pointer;
 }
+/* Error message in the history */
 .job-err {
   margin-top: 4px;
   max-width: 260px;

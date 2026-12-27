@@ -1,4 +1,6 @@
+// Web page logic: upload a file, run a job, show the results and the history
 const $ = (id) => document.getElementById(id);
+// Replace special HTML characters, so file content cannot change the page
 const esc = (s) =>
   String(s ?? "").replace(
     /[&<>"']/g,
@@ -8,7 +10,7 @@ const esc = (s) =>
       ],
   );
 
-// أسماء المهام وأجزاء النتائج بالعربي
+// Arabic names of the tasks and the result tables
 const TASK_LABELS = {
   basic: "تحليل أساسي",
   kmeans: "K-Means",
@@ -30,12 +32,13 @@ const PART_LABELS = {
   itemsets: "المجموعات المتكررة (أعلى 30)",
 };
 
+// Arabic names of the preparation operations
 const PREP_LABELS = {
   dedup: "حذف الأسطر المكررة",
   fill: "ملء القيم الرقمية الناقصة بالمتوسط",
 };
 
-// تقصير الأرقام الطويلة: 8.0 -> 8 ، 10.337667 -> 10.3377
+// Make long numbers shorter: 8.0 -> 8, 10.337667 -> 10.3377
 function fmt(v) {
   const s = String(v ?? "");
   if (!/^-?\d+(\.\d+)?$/.test(s)) return s;
@@ -43,6 +46,7 @@ function fmt(v) {
   return Number.isInteger(n) ? String(n) : String(+n.toFixed(4));
 }
 
+// Build an HTML table from a list of rows
 function table(rows) {
   if (!rows || !rows.length) return "<p class='muted'>لا توجد بيانات</p>";
   const h = Object.keys(rows[0]);
@@ -62,9 +66,11 @@ function table(rows) {
   );
 }
 
+// Colored status label, with a spinner while the job is running
 const badge = (s) =>
   `<span class="badge ${esc(s)}">${s === "RUNNING" || s === "QUEUED" ? '<span class="spinner"></span>' : ""}${esc(s)}</span>`;
 
+// File size in B, KB or MB
 const fmtSize = (n) =>
   n < 1024
     ? n + " B"
@@ -72,7 +78,7 @@ const fmtSize = (n) =>
       ? (n / 1024).toFixed(1) + " KB"
       : (n / 1048576).toFixed(1) + " MB";
 
-// وقت محلي مختصر: 2026-12-24 13:17:05
+// Short local time: 2026-12-24 13:17:05
 function fmtTime(iso) {
   if (!iso) return "";
   const d = new Date(iso);
@@ -82,7 +88,7 @@ function fmtTime(iso) {
 
 const shorten = (s, n) => (s.length > n ? s.slice(0, n) + "..." : s);
 
-// رسالة خطأ مفهومة
+// Change the Spark error to a simple message
 function friendlyError(msg) {
   const m = String(msg || "");
   if (m.includes("SCHEMA_MISMATCH"))
@@ -90,11 +96,11 @@ function friendlyError(msg) {
   return m;
 }
 
-const MAX_UPLOAD_MB = 60; // نفس الحد الموجود في السيرفر
-let current = null; // الملف المرفوع حالياً
-let pollTimer = null;
+const MAX_UPLOAD_MB = 60; // same limit as the server
+let current = null; // the uploaded file
+let pollTimer = null; // timer of the status check
 
-// ---- اختيار الملف ----
+// ---- Choose a file ----
 $("file").onchange = () => {
   const f = $("file").files[0];
   $("fileLabel").textContent = f
@@ -103,13 +109,14 @@ $("file").onchange = () => {
   $("fileLabel").parentElement.classList.toggle("has-file", !!f);
 };
 
-// ---- رفع ----
+// ---- Upload ----
 $("btnUpload").onclick = async () => {
   const f = $("file").files[0];
   if (!f) {
     $("info").innerHTML = "<p class='err'>اختر ملفاً أولاً.</p>";
     return;
   }
+  // Check the size here first, so the user does not wait for a failed upload
   if (f.size > MAX_UPLOAD_MB * 1024 * 1024) {
     $("info").innerHTML =
       `<p class="err">الملف أكبر من ${MAX_UPLOAD_MB} MB. اختر ملفاً أصغر.</p>`;
@@ -129,6 +136,7 @@ $("btnUpload").onclick = async () => {
       return;
     }
     const i = r.info;
+    // Keep the file details, because the run button needs them
     current = {
       s3Key: i.s3Key,
       delimiter: i.delimiter || ",",
@@ -156,7 +164,7 @@ $("btnUpload").onclick = async () => {
   }
 };
 
-// ---- عمليات التحضير (تظهر مع التحليل الأساسي فقط) ----
+// ---- Preparation options (only with the basic analysis) ----
 const togglePrep = () => ($("prepBox").hidden = $("task").value !== "basic");
 $("task").onchange = togglePrep;
 togglePrep();
@@ -165,7 +173,7 @@ const selectedPrep = () =>
     (c) => c.value,
   );
 
-// ---- تشغيل ----
+// ---- Run a job ----
 $("btnRun").onclick = async () => {
   if (!current) return;
   $("btnRun").disabled = true;
@@ -199,6 +207,7 @@ $("btnRun").onclick = async () => {
   }
 };
 
+// Ask the server for the status every 5 seconds until the job finishes
 function poll(jobId) {
   clearTimeout(pollTimer);
   pollTimer = setTimeout(async () => {
@@ -229,7 +238,7 @@ function poll(jobId) {
   }, 5000);
 }
 
-// ---- نتائج (عامة لكل المهام) ----
+// ---- Results (the same function for all tasks) ----
 async function showResults(jobId) {
   $("results").innerHTML = "<p class='muted'>جاري تحميل النتائج...</p>";
   const r = await (await fetch(`/api/jobs/${jobId}/results`)).json();
@@ -240,7 +249,7 @@ async function showResults(jobId) {
   let html = `<p class="muted">المهمة: <b>${esc(TASK_LABELS[r.task] || r.task)}</b></p>`;
   if (r.prep)
     html += `<p class="muted">عمليات التحضير: <b>${esc(r.prep.map((p) => PREP_LABELS[p]).join(" + ") || "بدون")}</b></p>`;
-  // التشغيلات القديمة ليس فيها كل الأجزاء
+  // Old jobs do not have the summary table
   const parts = r.parts.filter(
     (p) => p !== "prepared_summary" || r.tables[p].length,
   );
@@ -253,6 +262,7 @@ async function showResults(jobId) {
     html += `<h3>${esc(PART_LABELS[p] || p)}</h3>` + table(r.tables[p]);
   }
   $("results").innerHTML = html;
+  // Download buttons: get a temporary link, then open it
   document.querySelectorAll(".dl").forEach(
     (b) =>
       (b.onclick = async () => {
@@ -265,7 +275,7 @@ async function showResults(jobId) {
   );
 }
 
-// ---- سجل ----
+// ---- Job history ----
 async function loadHistory() {
   try {
     const r = await (await fetch("/api/jobs")).json();

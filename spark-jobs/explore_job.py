@@ -1,3 +1,4 @@
+# First look at the dataset: columns, missing values, duplicates and cancelled invoices
 import sys
 from awsglue.utils import getResolvedOptions
 from awsglue.context import GlueContext

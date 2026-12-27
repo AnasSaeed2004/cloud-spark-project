@@ -1,3 +1,4 @@
+// Job routes: start a job, follow its status, and get its results
 const express = require("express");
 const crypto = require("crypto");
 const { GetObjectCommand } = require("@aws-sdk/client-s3");
@@ -15,7 +16,7 @@ const { readCsvFolder, findCsvKey } = require("../services/results");
 
 const router = express.Router();
 
-// تشغيل Job جديد على ملف مرفوع
+// POST /api/jobs: start a new job on an uploaded file
 router.post("/", async (req, res) => {
   try {
     const {
@@ -25,6 +26,7 @@ router.post("/", async (req, res) => {
       task = "basic",
       prep = PREP_OPS,
     } = req.body;
+    // Check the inputs before starting the job
     if (!s3Key || !s3Key.startsWith("uploads/"))
       return res.status(400).json({ ok: false, error: "bad s3Key" });
     if (![",", ";", "\t", "|"].includes(delimiter))
@@ -34,6 +36,7 @@ router.post("/", async (req, res) => {
     if (!Array.isArray(prep) || !prep.every((p) => PREP_OPS.includes(p)))
       return res.status(400).json({ ok: false, error: "bad prep" });
 
+    // Each job has its own ID and its own results folder
     const jobId = crypto.randomUUID();
     const outputPrefix = `output/runs/${jobId}`;
     const args = {
@@ -41,12 +44,15 @@ router.post("/", async (req, res) => {
       "--output_prefix": outputPrefix,
       "--delimiter": delimiter,
     };
+    // The analytics job needs the task name, and the basic job needs the preparation
     if (def.job === "ml-task-job") args["--task"] = task;
     else args["--prep"] = prep.join(",") || "none";
 
+    // Start the Glue job. The run ID is used later to check the status
     const run = await glue.send(
       new StartJobRunCommand({ JobName: def.job, Arguments: args }),
     );
+    // Save the job in the history
     const item = {
       jobId,
       glueRunId: run.JobRunId,
@@ -66,7 +72,7 @@ router.post("/", async (req, res) => {
   }
 });
 
-// حالة Job
+// GET /api/jobs/:id: status of one job
 router.get("/:id", async (req, res) => {
   try {
     const got = await ddb.send(
@@ -81,10 +87,11 @@ router.get("/:id", async (req, res) => {
   }
 });
 
-// سجل كل التشغيلات (مع مزامنة الحالات غير النهائية)
+// GET /api/jobs: all jobs, newest first
 router.get("/", async (req, res) => {
   try {
     const out = await ddb.send(new ScanCommand({ TableName: TABLE }));
+    // Update the jobs that are not finished yet
     const items = await Promise.all(
       (out.Items || []).map((it) => syncJob(it).catch(() => it)),
     );
@@ -97,7 +104,7 @@ router.get("/", async (req, res) => {
   }
 });
 
-// نتائج Job مكتمل (عامة لكل المهام)
+// GET /api/jobs/:id/results: result tables of a completed job
 router.get("/:id/results", async (req, res) => {
   try {
     const got = await ddb.send(
@@ -111,13 +118,14 @@ router.get("/:id/results", async (req, res) => {
     const task = item.task || "basic";
     const def = TASKS[task];
     const base = item.outputPrefix;
+    // Read all the result folders of this task at the same time
     const entries = await Promise.all(
       def.parts.map(async (p) => [p, await readCsvFolder(`${base}/${p}/`)]),
     );
     const tables = Object.fromEntries(entries);
 
     const out = { ok: true, task, parts: def.parts, tables, prep: item.prep };
-    // للتوافق مع الواجهة الحالية (المهمة الأساسية)
+    // Extra names from the first version of the web page
     if (task === "basic") {
       out.measures = tables.measures;
       out.missing = tables.missing_by_column;
@@ -129,7 +137,7 @@ router.get("/:id/results", async (req, res) => {
   }
 });
 
-// رابط تنزيل مؤقت (5 دقائق) لنتيجة محددة
+// GET /api/jobs/:id/download/:part: temporary download link
 router.get("/:id/download/:part", async (req, res) => {
   try {
     const part = req.params.part;
@@ -147,6 +155,7 @@ router.get("/:id/download/:part", async (req, res) => {
     const key = await findCsvKey(`${item.outputPrefix}/${part}/`);
     if (!key) return res.status(404).json({ ok: false, error: "no file" });
 
+    // The bucket is private, so we create a link that expires after 5 minutes
     const url = await getSignedUrl(
       s3,
       new GetObjectCommand({

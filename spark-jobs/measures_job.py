@@ -1,3 +1,4 @@
+# First version of the measures, on a small test file. The application now uses analyze_job.py
 import sys
 from awsglue.utils import getResolvedOptions
 from awsglue.context import GlueContext

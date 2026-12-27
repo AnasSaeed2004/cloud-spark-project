@@ -1,3 +1,4 @@
+# First version of this task. The application now uses ml_task_job.py
 import sys
 from pyspark.context import SparkContext
 from awsglue.context import GlueContext

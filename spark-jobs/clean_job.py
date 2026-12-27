@@ -1,3 +1,4 @@
+# Cleans the full Online Retail II dataset and saves it as Parquet
 import sys
 from awsglue.utils import getResolvedOptions
 from awsglue.context import GlueContext
@@ -16,6 +17,7 @@ job.init(args['JOB_NAME'], args)
 
 BUCKET = "s3://cloud-spark-project-2027-4817"
 
+# We write the column types ourselves, so Spark does not need to guess them
 # ---------- explicit schema ----------
 schema = StructType([
     StructField("Invoice", StringType()),
@@ -45,6 +47,7 @@ df1 = raw.dropDuplicates()
 n1 = df1.count()
 print("AFTER DROP DUPLICATES:", n1)
 
+# Cancelled invoices start with C
 # ---------- operation 2: remove invalid rows ----------
 df2 = df1.filter(~F.col("Invoice").startswith("C"))
 n2 = df2.count()
@@ -85,6 +88,7 @@ print("GUEST ROWS:", final.filter("is_guest").count())
 # ---------- save ----------
 final.write.mode("overwrite").parquet(f"{BUCKET}/clean/online_retail/")
 
+# Number of rows after each cleaning step
 steps = [("raw", n_raw), ("after_drop_duplicates", n1),
          ("after_remove_cancelled", n2), ("after_remove_nonpositive", n3)]
 report = spark.createDataFrame(steps, ["step", "rows"])

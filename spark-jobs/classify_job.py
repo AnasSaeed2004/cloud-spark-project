@@ -1,3 +1,4 @@
+# First version of this task. The application now uses ml_task_job.py
 import sys
 from pyspark.context import SparkContext
 from awsglue.context import GlueContext
@@ -15,7 +16,7 @@ CUTOFF = F.lit("2011-09-09").cast("timestamp")
 
 df = spark.read.parquet(f"{BUCKET}/clean/online_retail/").filter(~F.col("is_guest"))
 
-# 1) الماضي (قبل التاريخ) = للميزات، والمستقبل (بعده) = للتسمية
+# 1) Purchases before the date give the features, and purchases after it give the label
 before = df.filter(F.col("invoice_date") < CUTOFF)
 after = df.filter(F.col("invoice_date") >= CUTOFF)
 
@@ -36,7 +37,7 @@ data = data.cache()
 print("CUSTOMERS:", data.count())
 print("POSITIVES:", data.filter(F.col("label") == 1).count())
 
-# 2) تقليل الانحراف بـ log على الأعمدة المنحرفة
+# 2) Use log for the columns that have very large values
 for c in ["frequency", "n_products", "monetary", "avg_invoice_value"]:
     data = data.withColumn(c, F.log1p(F.col(c)))
 

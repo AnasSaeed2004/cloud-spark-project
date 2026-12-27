@@ -1,3 +1,4 @@
+# First version of this task. The application now uses ml_task_job.py
 import sys
 from pyspark.context import SparkContext
 from awsglue.context import GlueContext
@@ -12,12 +13,12 @@ BUCKET = "s3://cloud-spark-project-2027-4817"
 
 df = spark.read.parquet(f"{BUCKET}/clean/online_retail/")
 
-# كل فاتورة = سلة من المنتجات (بدون تكرار)
+# Each invoice is one basket of products, without repeating a product
 baskets = df.groupBy("invoice").agg(F.collect_set("stock_code").alias("items")).cache()
 n_baskets = baskets.count()
 print("BASKETS:", n_baskets)
 
-# اسم لكل كود منتج (لعرض النتائج بشكل مفهوم)
+# Get the name of each product, so the results are easy to read
 names = {r["stock_code"]: (r["name"] or "").strip()
          for r in df.groupBy("stock_code").agg(F.max("description").alias("name")).collect()}
 name_map = F.create_map(*[x for k, v in names.items() for x in (F.lit(k), F.lit(v))])

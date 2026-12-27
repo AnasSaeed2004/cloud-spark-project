@@ -1,3 +1,5 @@
+# Performance experiment: measures the time of three tasks on the 20 million rows
+# We ran it with 2, 3, 5 and 9 workers to get 1, 2, 4 and 8 executors
 import sys, time
 from pyspark.context import SparkContext
 from awsglue.context import GlueContext
@@ -12,16 +14,17 @@ spark = glueContext.spark_session
 BUCKET = "s3://cloud-spark-project-2027-4817"
 run_id = sc.applicationId
 
-# تسخين: يشغّل كل الـ executors قبل بدء القياس
+# Warm-up: start all the executors before measuring the time
 sc.parallelize(range(1000), 100).map(lambda x: x * 2).count()
 time.sleep(5)
+# Count the executors. We subtract 1, because the driver is in the list
 executors = sc._jsc.sc().getExecutorMemoryStatus().size() - 1
 print("EXECUTORS:", executors)
 
 df = spark.read.parquet(f"{BUCKET}/clean/online_retail_x20/")
 
 
-# المهمة A: التحليل الأساسي (المقاييس + حذف المكرر + ملء الناقص)
+# Task A: basic analysis (missing values, duplicates and numeric statistics)
 def basic_analysis():
     rows = df.count()
     df.select([F.sum(F.col(c).isNull().cast("int")) for c in df.columns]).first()
@@ -31,7 +34,7 @@ def basic_analysis():
     return f"ROWS {rows} DUPLICATES {rows - unique}"
 
 
-# المهمة B: المبيعات الشهرية
+# Task B: monthly sales
 def monthly_sales():
     m = (df.withColumn("month", F.date_format("invoice_date", "yyyy-MM"))
          .groupBy("month")
@@ -43,13 +46,14 @@ def monthly_sales():
     return f"MONTHS {len(m)} REVENUE {round(sum(r['revenue'] for r in m))}"
 
 
-# المهمة C: FP-Growth
+# Task C: FP-Growth with the same settings as the application
 def fp_growth():
     baskets = df.groupBy("invoice").agg(F.collect_set("stock_code").alias("items"))
     model = FPGrowth(itemsCol="items", minSupport=0.02, minConfidence=0.3).fit(baskets)
     return f"FREQ {model.freqItemsets.count()} RULES {model.associationRules.count()}"
 
 
+# Run the tasks one by one. CHECK shows that all runs give the same results
 times = []
 for name, task in [("A", basic_analysis), ("B", monthly_sales), ("C", fp_growth)]:
     t0 = time.time()
@@ -58,6 +62,7 @@ for name, task in [("A", basic_analysis), ("B", monthly_sales), ("C", fp_growth)
     times.append(t)
     print(f"TIME {name}: {t}  CHECK {check}")
 
+# Save the times in S3
 row = [(run_id, executors, *times)]
 spark.createDataFrame(row, ["run_id", "executors", "time_a", "time_b", "time_c"]) \
     .coalesce(1).write.mode("overwrite").option("header", "true") \

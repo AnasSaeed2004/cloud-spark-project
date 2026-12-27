@@ -1,9 +1,10 @@
-// مزامنة حالة المهمة من Glue إلى السجل في DynamoDB
+// Copies the job status from Glue to the history in DynamoDB
 const { GetJobRunCommand } = require("@aws-sdk/client-glue");
 const { UpdateCommand } = require("@aws-sdk/lib-dynamodb");
 const { glue, ddb } = require("../aws");
 const { TABLE } = require("../config");
 
+// Glue has many states. We show only four to the user
 const STATUS_MAP = {
   STARTING: "RUNNING",
   RUNNING: "RUNNING",
@@ -16,12 +17,12 @@ const STATUS_MAP = {
   STOPPED: "FAILED",
 };
 
-// مزامنة حالة Job من Glue وتحديث السجل (إلا إذا كانت نهائية)
+// Get the new state from Glue and update the record. Finished jobs do not change
 async function syncJob(item) {
   if (item.status === "COMPLETED" || item.status === "FAILED") return item;
   const r = await glue.send(
     new GetJobRunCommand({
-      JobName: item.jobName || "analyze-job", // السجلات القديمة بدون jobName
+      JobName: item.jobName || "analyze-job", // old records have no jobName
       RunId: item.glueRunId,
     }),
   );
@@ -31,6 +32,7 @@ async function syncJob(item) {
   item.executionSeconds = jr.ExecutionTime ?? null;
   item.errorMessage = jr.ErrorMessage || null;
   item.completedAt = jr.CompletedOn ? jr.CompletedOn.toISOString() : null;
+  // Save the new state in DynamoDB
   await ddb.send(
     new UpdateCommand({
       TableName: TABLE,

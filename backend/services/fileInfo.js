@@ -1,12 +1,14 @@
-// استخراج معلومات الملف المرفوع: الأعمدة وعدد السجلات ومعاينة
+// Gets the information of the uploaded file: columns, number of records and preview
 const { parquetMetadata, parquetReadObjects } = require("hyparquet");
 
+// CSV: the first line has the column names
 function csvInfo(buffer) {
   const lines = buffer
     .toString("utf8")
     .split(/\r?\n/)
     .filter((l) => l.length);
   const header = lines[0] || "";
+  // Some files use ; instead of ,
   const delimiter = header.includes(";") && !header.includes(",") ? ";" : ",";
   return {
     columns: header.split(delimiter),
@@ -16,7 +18,7 @@ function csvInfo(buffer) {
   };
 }
 
-// يدعم الشكلين: مصفوفة JSON أو سجل في كل سطر
+// JSON: works with an array, or with one record in each line
 function jsonInfo(buffer) {
   const text = buffer.toString("utf8").trim();
   let records;
@@ -30,6 +32,7 @@ function jsonInfo(buffer) {
   } catch (err) {
     throw new Error("invalid json");
   }
+  // Records can have different keys, so we check the first 100
   const cols = new Set();
   records
     .slice(0, 100)
@@ -41,13 +44,14 @@ function jsonInfo(buffer) {
   };
 }
 
+// Parquet: a binary file, so we need a library to read it
 async function parquetInfo(buffer) {
   try {
     const file = buffer.buffer.slice(
       buffer.byteOffset,
       buffer.byteOffset + buffer.byteLength,
     );
-    // الأعمدة والعدد من الـ metadata، بدون قراءة البيانات نفسها
+    // The columns and row count are in the metadata, so we do not read all the data
     const md = parquetMetadata(file);
     const info = {
       columns: md.schema
@@ -57,6 +61,7 @@ async function parquetInfo(buffer) {
       preview: [],
     };
     try {
+      // Read only the first 5 rows for the preview
       const { compressors } = await import("hyparquet-compressors");
       const rows = await parquetReadObjects({
         file,
@@ -65,6 +70,7 @@ async function parquetInfo(buffer) {
         rowEnd: 5,
       });
       info.preview = rows.map((r) =>
+        // JSON does not support BigInt, so we change it to a number
         JSON.stringify(r, (k, v) => (typeof v === "bigint" ? Number(v) : v)),
       );
     } catch (err) {
@@ -76,6 +82,7 @@ async function parquetInfo(buffer) {
   }
 }
 
+// Choose the function that fits the file type
 async function getFileInfo(ext, buffer) {
   if (ext === "csv") return csvInfo(buffer);
   if (ext === "json") return jsonInfo(buffer);

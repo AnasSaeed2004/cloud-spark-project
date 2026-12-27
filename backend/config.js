@@ -1,14 +1,17 @@
-// إعدادات المشروع في مكان واحد
+// All project settings in one place
 const path = require("path");
+// Load the AWS keys from .env (on Render they are environment variables)
 require("dotenv").config({ path: path.join(__dirname, "..", ".env") });
 
 const REGION = process.env.AWS_REGION;
 const BUCKET = process.env.S3_BUCKET;
+// DynamoDB table of the job history
 const TABLE = "spark-jobs-history";
 const PORT = process.env.PORT || 3000;
+// Upload limit: 60 MB, because the free server has only 512 MB of memory
 const MAX_UPLOAD_BYTES = 60 * 1024 * 1024;
 
-// المهام المتاحة: اسم الـ Job في Glue + مجلدات النتائج لكل مهمة
+// Available tasks: the Glue job of each task and the names of its result folders
 const TASKS = {
   basic: {
     job: "analyze-job",
@@ -25,7 +28,7 @@ const TASKS = {
   fpgrowth: { job: "ml-task-job", parts: ["rules", "itemsets"] },
 };
 
-// عمليات التحضير المتاحة مع التحليل الأساسي
+// Preparation operations for the basic analysis
 const PREP_OPS = ["dedup", "fill"];
 
 module.exports = {

@@ -1,3 +1,4 @@
+# Our first Glue job: reads a small file from S3 to test the connection
 import sys
 from awsglue.utils import getResolvedOptions
 from awsglue.context import GlueContext

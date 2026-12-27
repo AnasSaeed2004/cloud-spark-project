@@ -1,4 +1,4 @@
-// قراءة نتائج Spark من S3
+// Reads the Spark results from S3
 const {
   ListObjectsV2Command,
   GetObjectCommand,
@@ -6,15 +6,17 @@ const {
 const { s3 } = require("../aws");
 const { BUCKET } = require("../config");
 
-// قارئ CSV بسيط يدعم الحقول بين علامات اقتباس
+// Simple CSV reader. It supports fields inside quotes
 function parseCsv(text) {
   const rows = [];
   let row = [];
   let field = "";
+  // true while we are inside quotes
   let inQ = false;
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
     if (inQ) {
+      // Two quotes together mean one real quote
       if (c === '"' && text[i + 1] === '"') {
         field += '"';
         i++;
@@ -38,12 +40,13 @@ function parseCsv(text) {
       field += c;
     }
   }
+  // The last line may not end with a new line
   row.push(field);
   if (row.some((v) => v.length)) rows.push(row);
   return rows;
 }
 
-// Spark يكتب النتيجة كمجلد فيه ملف part-....csv
+// Spark writes each result as a folder, so we look for the CSV file inside it
 async function findCsvKey(prefix) {
   const list = await s3.send(
     new ListObjectsV2Command({ Bucket: BUCKET, Prefix: prefix }),
@@ -53,7 +56,7 @@ async function findCsvKey(prefix) {
     .find((k) => k.endsWith(".csv"));
 }
 
-// قراءة أول ملف CSV داخل مجلد نتائج Spark وتحويله لجدول
+// Read a results folder and change it to a list of objects (one for each row)
 async function readCsvFolder(prefix) {
   const key = await findCsvKey(prefix);
   if (!key) return [];
