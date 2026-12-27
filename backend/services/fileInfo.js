@@ -47,17 +47,30 @@ async function parquetInfo(buffer) {
       buffer.byteOffset,
       buffer.byteOffset + buffer.byteLength,
     );
+    // الأعمدة والعدد من الـ metadata، بدون قراءة البيانات نفسها
     const md = parquetMetadata(file);
-    const rows = await parquetReadObjects({ file, rowStart: 0, rowEnd: 5 });
-    return {
+    const info = {
       columns: md.schema
         .filter((s) => !s.num_children && !s.name.startsWith("__"))
         .map((s) => s.name),
       lines: Number(md.num_rows),
-      preview: rows.map((r) =>
-        JSON.stringify(r, (k, v) => (typeof v === "bigint" ? Number(v) : v)),
-      ),
+      preview: [],
     };
+    try {
+      const { compressors } = await import("hyparquet-compressors");
+      const rows = await parquetReadObjects({
+        file,
+        compressors,
+        rowStart: 0,
+        rowEnd: 5,
+      });
+      info.preview = rows.map((r) =>
+        JSON.stringify(r, (k, v) => (typeof v === "bigint" ? Number(v) : v)),
+      );
+    } catch (err) {
+      info.preview = ["المعاينة غير متاحة لهذا الملف"];
+    }
+    return info;
   } catch (err) {
     return { note: "تعذّر قراءة معلومات Parquet" };
   }

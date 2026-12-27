@@ -19,6 +19,7 @@
     "dotenv": "^18.0.10",
     "express": "^5.3.0",
     "hyparquet": "^1.35.3",
+    "hyparquet-compressors": "^1.1.5",
     "multer": "^2.5.0"
   }
 }

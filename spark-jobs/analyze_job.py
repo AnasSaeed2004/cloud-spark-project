@@ -27,7 +27,10 @@ if ext == "csv":
     df = (spark.read.option("header", "true").option("inferSchema", "true")
           .option("sep", args["delimiter"]).csv(src))
 elif ext == "json":
-    df = spark.read.json(src)
+    # يدعم الشكلين: مصفوفة JSON أو سجل في كل سطر
+    first = spark.read.text(src).filter(F.trim("value") != "").first()
+    is_array = first is not None and first[0].lstrip("\ufeff ").startswith("[")
+    df = spark.read.option("multiLine", str(is_array).lower()).json(src)
 elif ext == "parquet":
     df = spark.read.parquet(src)
 else:
